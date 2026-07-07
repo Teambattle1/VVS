@@ -26,6 +26,11 @@ declare
   pol record;
 begin
   foreach t in array tables loop
+    -- Skip tabeller der ikke findes (vvs_room_templates blev oprettet
+    -- ad hoc i Studio og faar foerst en create-table-migration i
+    -- 20260707120000 — uden dette guard fejler kaeden paa en frisk DB)
+    continue when to_regclass('public.' || t) is null;
+
     -- Drop alle eksisterende policies paa tabellen
     for pol in
       select policyname from pg_policies

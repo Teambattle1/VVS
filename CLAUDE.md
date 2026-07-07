@@ -122,10 +122,10 @@ Repo-funktioner i `JobsContext` følger mønsteret: optimistisk lokal mutation �
 
 De faktiske DB-implementeringer (insert/update/delete + JOIN-fetches) ligger i [src/lib/jobsRepo.js](src/lib/jobsRepo.js). `JobsContext` orkestrerer; `jobsRepo` rører Supabase.
 
-### Auth: to login-stier
-`AuthContext.signIn` prøver først **demo-team login** mod DB-viewet `vvs_login_candidates` (kræver migrations `20260424120000_team_persist` + `20260424130000_login_view_with_org`). Demo-brugere findes ikke i `auth.users` — de gemmes i localStorage som `vvs.mockAuth` og bærer hele `organization`-objektet med sig (så `OrgContext` undgår RLS-blokerede queries). Først ved miss falder vi tilbage til ægte `supabase.auth.signInWithPassword`.
+### Auth: én login-sti (hærdet 2026-07-07)
+`AuthContext.signIn` bruger **kun** `supabase.auth.signInWithPassword` når Supabase er konfigureret. Det tidligere "demo-team login" (klient-side password-tjek mod `vvs_login_candidates`-viewet, som eksponerede `demo_password` til anon) er FJERNET — viewet er droppet i migration `20260707120000`, og teamet har fået rigtige auth-konti via `20260707121000` (password = deres gamle `demo_password`, typisk '1234' — skal skiftes før drift). `vvs_users.user_id` linker til auth-kontoen, så `enrichUserWithProfile` slår navn/rolle op.
 
-Konsekvens: Når der kodes auth-relateret, husk at `user.organization_id` og `user.organization` kan komme direkte fra demo-login og IKKE fra `vvs_users`-opslag.
+Mock-login mod `INITIAL_TEAM` findes stadig, men KUN når Supabase ikke er konfigureret (`hasSupabase === false`). Genindfør ALDRIG klient-side password-sammenligning mod DB-data.
 
 ### OrgContext (single-tenant)
 - `OrgContext` indlæser det FØRSTE firma fra `vvs_organizations` ved login. Hvis tabellen er tom, oprettes automatisk et default-firma så Settings kan bruges til at udfylde resten.
@@ -159,7 +159,7 @@ Appen er bygget til ÉT firma — der findes ingen multi-tenant UI eller flows.
 
 - `vvs_organizations`-tabellen indeholder typisk ét firma. `OrgContext` bruger den første row eller opretter en default hvis tom.
 - `organization_id`-kolonner findes stadig på `vvs_*`-tabellerne (DB-artefakt fra tidligere multi-tenant arkitektur). Sat til den ene org's id.
-- `RLS`-policies bibeholdes som DB-niveau isolation (safety net), men de blokerer ikke noget UI-flow i practice.
+- `RLS`-policies: alle `vvs_*`-tabeller kræver `authenticated` (åben `using(true)` inden for rollen, da appen er single-tenant). Anon har ingen adgang — svæk ALDRIG dette uden eksplicit accept fra Thomas.
 - Globale pakke-skabeloner har `organization_id = NULL` - kan kopieres til org's egen liste.
 - **Genintroducér ALDRIG** org-switcher, super-admin, "opret nyt firma"-flows eller multi-org listing UI — appen er specifikt lavet til ét firma og må aldrig breddes ud til andre.
 
@@ -187,13 +187,12 @@ Appen er bygget til ÉT firma — der findes ingen multi-tenant UI eller flows.
 
 ## Database
 
-- **Supabase projekt-ID:** `ogfbsvhmtejqkacnjccp`
-- **Supabase URL:** `https://ogfbsvhmtejqkacnjccp.supabase.co`
+- ⚠️ **Supabase-instansen er SLETTET** (konstateret 2026-07-07): projekt-ID'et `ogfbsvhmtejqkacnjccp` fra `.env` findes ikke længere (DNS væk, ikke i kontoens projektliste). Appen kører derfor reelt uden DB — der skal provisioneres en ny instans og køres alle migrations, hvorefter `.env` + Netlify env vars skal opdateres.
 - **Anon key:** i `.env` som `VITE_SUPABASE_ANON_KEY` (hentes fra Supabase dashboard → Settings → API)
 - **Service role key:** KUN i edge functions, aldrig i frontend
 - **Alle tabeller prefixet:** `vvs_`
-- **RLS aktiveret** på alle tabeller uden undtagelse
-- **Migrations** i `supabase/migrations/` - navngiv `YYYYMMDDHHMMSS_description.sql`. Pt. 5 migrationer: init-schema, `team_persist`, `login_view_with_org` (de to demo-team migrationer fra auth-afsnittet), `single_tenant_seed` (seeder ét firma + 5 brugere), og `loosen_rls_all_tables` (åbner RLS på `vvs_*`-datatabeller fordi appen er single-tenant). Let at læse hele DB-state i ét hug.
+- **RLS aktiveret** på alle tabeller uden undtagelse — og fra migration `20260707120000`: **kun `authenticated` har adgang**; anon-rollen har NUL adgang til `vvs_*`-tabellerne (grants revoked som defense-in-depth). Kundeportalens kommende share-token-adgang skal laves som minimale anon-policies på header-match (x-portal-token-mønstret fra EVENTDAY).
+- **Migrations** i `supabase/migrations/` - navngiv `YYYYMMDDHHMMSS_description.sql`. Pt. 7 migrationer: init-schema, `team_persist`, `login_view_with_org`, `single_tenant_seed` (seeder ét firma + 5 brugere), `loosen_rls_all_tables` (historisk — åbnede RLS for anon), `harden_rls_authenticated_only` (lukker anon-adgangen igen + dropper `vvs_login_candidates` + opretter `vvs_room_templates`), og `seed_auth_users_for_team` (opretter auth-konti til teamet og linker `vvs_users.user_id`).
 - **Seed data** (globale pakker) i `supabase/seed.sql`
 - **Edge functions er IKKE implementeret endnu** — der er ingen `supabase/functions/`-mappe. Steder hvor docs nævner "edge function" (kunde-portal RLS via `share_token`, service role-handlinger) er forward-looking; pt. løses `share_token`-adgang via DB-policy direkte.
 
@@ -249,6 +248,8 @@ Opdatér UI optimistisk, reconcil med server-state ved modtagelse.
 
 - URL-mønster: `/k/:share_token`
 - Ingen auth krævet - `share_token` er UUID
+- **Status (2026-07-07):** portalen læser KUN fra in-memory `JobsContext` (`getJobByShareToken`) — dvs. den virker kun som preview i montørens egen browser eller i mock-mode. `jobsRepo.loadJobByShareToken` findes men er ikke koblet på, og efter RLS-hærdningen har anonyme kunder ingen DB-adgang. Rigtig kundeadgang kræver x-portal-token-flowet (se CustomerAuthContext.jsx-kommentaren)
+- Kunde-"login" (`CustomerAuthContext`) er en mock der kun giver UI-identitet — ingen session, ingen dataadgang
 - Supabase RLS policy matcher token via edge function eller custom JWT
 - Kunde kan: se, kommentere, toggle items, godkende/afvise
 - Efter godkendelse af samlet tilbud: job låses, ingen flere ændringer

@@ -1,5 +1,20 @@
 import { createContext, useContext, useEffect, useState } from 'react'
 
+// ============================================================
+// MOCK kunde-"login" — BEVIDST kun UI-identitet, IKKE sikkerhed.
+//
+// signIn/signUp accepterer alt og gemmer kun navn/email i
+// localStorage til visning i portalen. Der udstedes INGEN
+// Supabase-session, og efter RLS-hærdningen (migration
+// 20260707120000) har anon-rollen NUL adgang til vvs_*-tabellerne
+// — et mock-login giver altså ingen dataadgang overhovedet.
+//
+// Rigtig kundeadgang skal implementeres som server-verificeret
+// share-token-flow (x-portal-token-header + RLS-policy pr. tabel,
+// samme mønster som EVENTDAY) når kundeportalen kobles på DB.
+// Se GENNEMGANG-RLS-PLAN.md i workspace-roden.
+// ============================================================
+
 const CustomerAuthContext = createContext(null)
 
 const STORAGE_KEY = 'vvs.customerAuth'

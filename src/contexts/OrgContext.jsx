@@ -96,20 +96,14 @@ export function OrgProvider({ children }) {
         return
       }
 
-      // 1. Hvis demo-login allerede har leveret org-data, brug den
-      if (user.organization) {
-        if (!cancelled) setOrg(user.organization)
-        return
-      }
-
-      // 2. Mock-brugere (id ikke UUID) springer DB over — undgår 400/401/RLS-stoej
+      // 1. Mock-brugere (id ikke UUID) springer DB over — undgår 400/401/RLS-stoej
       if (!UUID_RE.test(String(user.id))) {
         if (!cancelled) setOrg(MOCK_ORG)
         return
       }
 
       try {
-        // 3. Hent første firma fra DB
+        // 2. Hent første firma fra DB
         const { data: existing, error } = await supabase
           .from('vvs_organizations')
           .select('*')
@@ -123,8 +117,8 @@ export function OrgProvider({ children }) {
           return
         }
 
-        // 4. Tomt: forsøg at oprette default-firma. Fejler hvis RLS blokerer
-        // anon-insert — så falder vi tilbage til MOCK_ORG.
+        // 3. Tomt: forsøg at oprette default-firma. Fejler hvis RLS blokerer
+        // — så falder vi tilbage til MOCK_ORG.
         const { data: created, error: createError } = await supabase
           .from('vvs_organizations')
           .insert(DEFAULT_ORG_PAYLOAD)

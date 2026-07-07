@@ -1,5 +1,8 @@
-// Team-persistence mod vvs_users i Supabase
-// Demo-brugere (uden auth.users-account) gemmes med user_id=NULL + demo_password.
+// Team-persistence mod vvs_users i Supabase.
+// NB: login sker via Supabase Auth (signInWithPassword) — demo_password-
+// feltet her er kun admin-info og styrer IKKE laengere login. Nye
+// team-medlemmer oprettet via admin-UI'et faar user_id=NULL og skal have
+// en auth-konto oprettet (Dashboard eller edge function) foer de kan logge ind.
 
 import { supabase } from './supabase.js'
 
@@ -54,18 +57,6 @@ export async function updateTeamMemberDb(userId, patch) {
 export async function deleteTeamMember(userId) {
   const { error } = await supabase.from('vvs_users').delete().eq('id', userId)
   if (error) throw error
-}
-
-// Slaa email/password op i den offentlige login-view (til fallback-login)
-export async function findLoginCandidate(email) {
-  const { data, error } = await supabase
-    .from('vvs_login_candidates')
-    .select('id, organization_id, name, role, email, demo_password')
-    .ilike('email', email.trim())
-    .limit(1)
-    .maybeSingle()
-  if (error) return null
-  return data || null
 }
 
 function mapRow(row) {

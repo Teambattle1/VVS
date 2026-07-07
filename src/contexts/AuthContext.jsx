@@ -7,69 +7,15 @@ const AuthContext = createContext(null)
 
 const STORAGE_KEY = 'vvs.mockAuth'
 
-const MOCK_USER = {
-  id: 'mock-user-1',
-  email: 'demo@vvs-kbh.dk',
-  name: 'Mikkel Montør',
-  role: 'montor',
-}
-
-// Demo-team login: slaar email+password op i vvs_login_candidates DB-view.
-// Benyttes som fallback hvis Supabase Auth ikke kender brugeren.
-async function tryDemoTeamLogin(email, password) {
+// SIKKERHED: Login gaar ALTID gennem supabase.auth.signInWithPassword naar
+// Supabase er konfigureret. Det tidligere "demo-team login" (klient-side
+// password-tjek mod vvs_login_candidates-viewet, som eksponerede
+// demo_password til anon) er fjernet — viewet er droppet i migration
+// 20260707120000, og teamet har faaet rigtige auth-konti i 20260707121000.
+// Mock-login mod INITIAL_TEAM findes kun naar Supabase IKKE er konfigureret
+// (lokal udvikling uden .env).
+function tryMockTeamLogin(email, password) {
   const e = email.trim().toLowerCase()
-  // 1. DB-laesning (kraever migration 20260424120000_team_persist + 20260424130000_login_view_with_org)
-  if (hasSupabase) {
-    // Forsøg først wide-select (kraever migration 20260424130000+).
-    // Falder tilbage til narrow-select hvis kolonnerne mangler.
-    const wideCols = 'id, organization_id, name, role, email, demo_password, org_name, primary_color, accent_color, logo_url, org_email, org_phone, org_address'
-    const narrowCols = 'id, organization_id, name, role, email, demo_password'
-    let data = null
-    try {
-      const r = await supabase
-        .from('vvs_login_candidates')
-        .select(wideCols)
-        .ilike('email', e)
-        .limit(1)
-        .maybeSingle()
-      data = r.data
-    } catch { /* prøv narrow */ }
-    if (!data) {
-      try {
-        const r = await supabase
-          .from('vvs_login_candidates')
-          .select(narrowCols)
-          .ilike('email', e)
-          .limit(1)
-          .maybeSingle()
-        data = r.data
-      } catch { /* falder tilbage til INITIAL_TEAM */ }
-    }
-    if (data && (data.demo_password || '1234') === password) {
-      return {
-        id: data.id,
-        email: data.email,
-        name: data.name,
-        role: data.role || 'montor',
-        organization_id: data.organization_id,
-        // Hvis wide-select returnerede org-data, pak organization-objektet
-        // så OrgContext slipper for at query vvs_organizations selv
-        organization: data.organization_id && data.org_name
-          ? {
-              id: data.organization_id,
-              name: data.org_name,
-              primary_color: data.primary_color,
-              accent_color: data.accent_color,
-              logo_url: data.logo_url,
-              contact_email: data.org_email,
-              contact_phone: data.org_phone,
-              address: data.org_address,
-            }
-          : null,
-      }
-    }
-  }
-  // 2. Fallback: INITIAL_TEAM (hvis DB ikke svarer eller migration ikke er koert)
   const match = INITIAL_TEAM.find((u) => u.email?.toLowerCase() === e)
   if (!match || match.active === false) return null
   if (password !== (match.password || '1234')) return null
@@ -97,15 +43,6 @@ export function AuthProvider({ children }) {
         if (data.session?.user) {
           const u = await enrichUserWithProfile(data.session.user)
           setUser(u)
-        } else {
-          // Ingen Supabase session — tjek for persisteret demo-bruger (CREW login)
-          try {
-            const stored = localStorage.getItem(STORAGE_KEY)
-            if (stored) {
-              const u = JSON.parse(stored)
-              if (u?.id && u?.email) setUser(u)
-            }
-          } catch { /* ignore */ }
         }
         setLoading(false)
 
@@ -160,16 +97,6 @@ export function AuthProvider({ children }) {
     }
 
     if (hasSupabase) {
-      // Foerst: check demo-team (CREW) FOER Supabase Auth for at undgaa 400-stoej
-      // i console for brugere der kun findes i vvs_login_candidates.
-      const demoUser = await tryDemoTeamLogin(email, password)
-      if (demoUser) {
-        setUser(demoUser)
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(demoUser))
-        logAuthEvent({ type: 'login', userId: demoUser.id, userEmail: demoUser.email, userName: demoUser.name })
-        return demoUser
-      }
-
       const { data, error } = await supabase.auth.signInWithPassword({ email, password })
       if (error) {
         if (error.message.toLowerCase().includes('invalid')) {
@@ -186,9 +113,13 @@ export function AuthProvider({ children }) {
       return next
     }
 
-    // Mock-fallback
+    // Mock-fallback (kun uden Supabase-config) — validerer mod INITIAL_TEAM
+    // i stedet for at acceptere vilkaarlige logins.
     await new Promise((r) => setTimeout(r, 400))
-    const next = { ...MOCK_USER, email }
+    const next = tryMockTeamLogin(email, password)
+    if (!next) {
+      throw new Error('Forkert email eller adgangskode')
+    }
     setUser(next)
     localStorage.setItem(STORAGE_KEY, JSON.stringify(next))
     logAuthEvent({ type: 'login', userId: next.id, userEmail: next.email, userName: next.name })
